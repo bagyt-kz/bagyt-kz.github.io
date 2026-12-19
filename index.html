@@ -371,8 +371,8 @@
     // к общей базе. Без этого результаты остаются только на том устройстве, где пройден тест.
     // key — это публичный anon / publishable key из Supabase (НЕ service_role!).
     const SCHOOL_CLOUD = {
-      url: '',
-      key: '',
+      url: 'https://bwpscsqfvodeqgnvhnlb.supabase.co',
+      key: 'sb_publishable_3TajowLoXDtIbOVKOaxs1A_zrUoccxb',
       schoolCode: '11a_2026_27'
     };
     function schoolCloudBuiltIn() { return !!(SCHOOL_CLOUD.url && SCHOOL_CLOUD.key); }
@@ -626,6 +626,15 @@ grant select, insert, update on public.bagyt_students to anon, authenticated;`;
       return !!(state.cloud && state.cloud.enabled && state.cloud.url && state.cloud.key);
     }
 
+    // Новые ключи Supabase (sb_publishable_...) передаются только в заголовке apikey.
+    // Старые JWT-ключи (eyJ...) — ещё и в Authorization.
+    function cloudAuthHeaders() {
+      const k = String(state.cloud.key || '').trim();
+      const h = { 'apikey': k };
+      if (/^eyJ/.test(k)) h['Authorization'] = 'Bearer ' + k;
+      return h;
+    }
+
     function cloudBaseUrl() {
       return String(state.cloud.url || '').trim().replace(/\/+$/, '');
     }
@@ -636,8 +645,7 @@ grant select, insert, update on public.bagyt_students to anon, authenticated;`;
         const res = await fetch(`${cloudBaseUrl()}/rest/v1/bagyt_students`, {
           method: 'POST',
           headers: {
-            'apikey': state.cloud.key.trim(),
-            'Authorization': 'Bearer ' + state.cloud.key.trim(),
+            ...cloudAuthHeaders(),
             'Content-Type': 'application/json',
             'Prefer': 'resolution=merge-duplicates,return=minimal'
           },
@@ -662,7 +670,9 @@ grant select, insert, update on public.bagyt_students to anon, authenticated;`;
     // а на телефоне самого ученика его личные правки не затираются.
     function mergeStudentFromCloud(prev, incoming) {
       if (!prev) return incoming;
-      const localIsOwner = state.role === 'student' && prev.login === state.currentLogin;
+      // Личные поля этого устройства сохраняются, только если оно уже получало облачную копию
+      // этого логина. Новый телефон с пустым паспортом не затрёт заполненный паспорт в базе.
+      const localIsOwner = state.role === 'student' && prev.login === state.currentLogin && !!(state.syncedLogins && state.syncedLogins[prev.login]);
       const prevTests = prev.testResults.slice();
       const prevMap = new Map(prevTests.map(t => [testKey(t), t]));
       const merged = incoming.testResults.map(tr => { const p = prevMap.get(testKey(tr)); return Object.assign({}, tr, { isNew: p ? !!p.isNew : true }); });
@@ -684,8 +694,7 @@ grant select, insert, update on public.bagyt_students to anon, authenticated;`;
         const lf = onlyLogin ? `&login=eq.${encodeURIComponent(onlyLogin)}` : '';
         const res = await fetch(`${cloudBaseUrl()}/rest/v1/bagyt_students?school_code=eq.${sc}${lf}&select=login,payload,updated_at`, {
           headers: {
-            'apikey': state.cloud.key.trim(),
-            'Authorization': 'Bearer ' + state.cloud.key.trim()
+            ...cloudAuthHeaders()
           }
         });
         if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -698,6 +707,7 @@ grant select, insert, update on public.bagyt_students to anon, authenticated;`;
             state.studentAccounts[incoming.login] = mergeStudentFromCloud(state.studentAccounts[incoming.login], incoming);
           });
           state.cloud.lastSync = new Date().toTimeString().slice(0, 8);
+          if (onlyLogin) { state.syncedLogins = state.syncedLogins || {}; state.syncedLogins[onlyLogin] = true; }
           try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
           return { ok: true, count: rows.length };
         }
@@ -1354,6 +1364,13 @@ grant select, insert, update on public.bagyt_students to anon, authenticated;`;
         p[f].push(val);
         saveState();
         renderMain();
+      }));
+      // Enter / «Дайын» на телефоне тоже добавляет пункт
+      document.querySelectorAll('[id^="addTag_"]').forEach(inp => inp.addEventListener('keydown', e => {
+        if (e.key !== 'Enter' || e.isComposing) return;
+        e.preventDefault();
+        const btn = document.querySelector(`[data-add-tag="${inp.id.slice(7)}"]`);
+        if (btn) btn.click();
       }));
       document.querySelectorAll('[data-del-tag]').forEach(b => b.addEventListener('click', () => {
         const [f, idx] = b.getAttribute('data-del-tag').split(':');
